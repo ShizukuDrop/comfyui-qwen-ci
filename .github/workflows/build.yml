@@ -1,0 +1,84 @@
+name: build-comfyui-qwen
+
+# Builds the portable ComfyUI + Qwen-Image 2.1 image consumed by the RunPod runbook
+# (RUNPOD_COMFYUI_QWEN.md in the NAS workspace). Manual run, one per ComfyUI/CUDA bump.
+#
+# Why cu128: RunPod host drivers vary per machine and the usable fleet is R570-class.
+# CUDA 13 needs R580+, so the cu130 image fails driver preflight on most hosts that
+# accept the pod. torch/torchvision/torchaudio are pinned so the CUDA build is the only
+# variable (see the ARG block at the top of the Dockerfile).
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/shizukudrop/comfyui-qwen
+  COMFYUI_REF: v0.47.0
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      # The image is ~29 GB uncompressed; a stock runner has ~25 GB free.
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      - name: Disk before build
+        run: df -h /
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.title=comfyui-qwen
+          tags: |
+            ${{ env.IMAGE }}:cu128-${{ env.COMFYUI_REF }}
+            ${{ env.IMAGE }}:cu128
+          build-args: |
+            CUDA_IMAGE=nvidia/cuda:12.8.0-devel-ubuntu24.04
+            TORCH_CUDA=128
+            TORCH_VERSION=2.11.0
+            TORCHVISION_VERSION=0.26.0
+            TORCHAUDIO_VERSION=2.11.0
+            COMFYUI_REF=${{ env.COMFYUI_REF }}
+
+      - name: Summary
+        run: |
+          echo "### comfyui-qwen built" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "image: \`${{ env.IMAGE }}:cu128-${{ env.COMFYUI_REF }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "digest: \`${{ steps.build.outputs.digest }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "RunPod: use the digest-pinned reference \`${{ env.IMAGE }}@${{ steps.build.outputs.digest }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "if the mutable \`:cu128\` tag ever needs to be bypassed." >> $GITHUB_STEP_SUMMARY
